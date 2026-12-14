@@ -19,20 +19,27 @@
  * `<repo>/.claude/skills/xreview/SKILL.md`). `--self-test` does not read it.
  *
  * Seat rule (deterministic, no picker). `--host` is first normalised to a vendor FAMILY by
- * `hostFamily()` — `anthropic`, `claude`, `claude-*`, `opus*`, `sonnet*`, `haiku*`, `fable*` ->
+ * `hostFamily()` - `anthropic`, `claude`, `claude-*`, `opus*`, `sonnet*`, `haiku*`, `fable*` ->
  * claude; `openai`, `codex*`, `gpt-*`, `chatgpt*`, `o1`/`o3`/`o4` (alone or followed by `-`) -> codex;
- * a `vendor/model` id is judged by its vendor alone (`anthropic/` -> claude, `openai/` -> codex,
- * any other vendor -> unknown), after stripping a leading `openrouter/`. Then:
+ * `google`, `gemini*`, `google/` -> gemini; a `vendor/model` id is judged by its vendor alone
+ * (`anthropic/` -> claude, `openai/` -> codex, `google/` -> gemini, any other vendor -> unknown),
+ * after stripping a leading `openrouter/`.
+ *
+ * Dual-family `agy` door (default whenever `agy` is available):
+ *   host family claude -> reviewer gemini via `agy -p --mode auto --model gemini-4-neon-xhigh`
+ *   host family gemini -> reviewer claude via `agy -p --mode auto --model claude-opus-5-5-high`
+ *   host family codex  -> reviewer claude via `agy -p --mode auto --model claude-opus-5-5-high`
+ * Fallback when `agy` is unavailable (standalone subscription CLIs):
  *   host family claude -> reviewer codex
  *   host family codex  -> reviewer claude
  *   host family gemini -> reviewer claude (codex when claude is unavailable)
- *   host family unknown (e.g. "pi", "grok", "", an unrecognised id) -> REFUSED, no seat (exit 2).
+ *   host family unknown (e.g. "agy", "pi", "grok", "", an unrecognised id) -> REFUSED, no seat (exit 2).
  *     An unknown host is never defaulted to claude: the dispatcher cannot prove the reviewer is a
  *     different family from a host it cannot identify, so it refuses rather than guess. Pass the
- *     family of the model actually doing the work (a Pi-hosted foreman passes its model's family).
+ *     family of the model actually doing the work (an agy- or Pi-hosted foreman passes its model's family).
  * If the picked reviewer would be the SAME family as the host, or the picked reviewer's CLI does
- * not resolve (e.g. host claude, codex unavailable; host codex, claude unavailable), there is no
- * independent seat — dispatch refuses rather than seat a reviewer that already knows the answer.
+ * not resolve, there is no independent seat - dispatch refuses (exit 2) rather than seat a reviewer
+ * that already knows the answer.
  *
  * Apply-list filtering (the unattended apply rule, matches `adjudicate`'s existing contract
  * exactly — invents no new rule): ACCEPT and PARTIAL claims are applied unattended; REJECT is
@@ -77,7 +84,7 @@
  * every check passed, 1 otherwise.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -166,7 +173,8 @@ function hasFlag(name) {
 
 function isMainModule() {
   try {
-    return join(fileURLToPath(import.meta.url)) === join(process.argv[1] || "");
+    if (!process.argv[1]) return false;
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]));
   } catch {
     return false;
   }
@@ -208,25 +216,56 @@ export function hostFamily(host) {
   return null;
 }
 
+export const AGY_REVIEWER_MODELS = Object.freeze({
+  gemini: "gemini-4-neon-xhigh",
+  claude: "claude-opus-5-5-high",
+});
+
 /**
  * Pure. No I/O. The seat rule. `host` is the raw `--host` value; it is normalised by
- * `hostFamily()`. Returns `{ ok: true, reviewer }` or `{ ok: false, reviewer: null, reason }`.
+ * `hostFamily()`. Returns `{ ok: true, reviewer, door, model, reason: null }` or
+ * `{ ok: false, reviewer: null, door: null, model: null, reason }`.
  * An unidentifiable host family is refused (never defaulted to claude). Never returns a reviewer
- * whose family equals the host's family — that would be the host reviewing itself, which no
+ * whose family equals the host's family - that would be the host reviewing itself, which no
  * fallback in the seat rule is meant to produce, and is refused explicitly rather than silently seated.
- * @param {{ host: unknown, claudeAvailable: boolean, codexAvailable: boolean }} input
+ * When `agyAvailable` is true, `agy` is the default cross-family door (Claude -> Gemini via agy,
+ * Gemini/Codex -> Claude via agy).
+ * @param {{ host: unknown, agyAvailable?: boolean, claudeAvailable?: boolean, codexAvailable?: boolean }} input
  */
-export function selectReviewerSeat({ host, claudeAvailable, codexAvailable }) {
+export function selectReviewerSeat({
+  host,
+  agyAvailable = false,
+  claudeAvailable = false,
+  codexAvailable = false,
+}) {
   const family = hostFamily(host);
   if (family === null) {
     return {
       ok: false,
       reviewer: null,
+      door: null,
+      model: null,
       reason:
         `host ${JSON.stringify(host)} did not resolve to a known family (claude, codex or gemini): cannot ` +
         `prove an independent reviewer, so this refuses rather than guessing`,
     };
   }
+
+  if (agyAvailable) {
+    const reviewer = family === "claude" ? "gemini" : "claude";
+    const model = AGY_REVIEWER_MODELS[reviewer] || null;
+    if (reviewer === family || !model || hostFamily(model) !== reviewer) {
+      return {
+        ok: false,
+        reviewer: null,
+        door: null,
+        model: null,
+        reason: `agy cross-family seat invariant failed for host "${host}" (family=${family}, reviewer=${reviewer})`,
+      };
+    }
+    return { ok: true, reviewer, door: "agy", model, reason: null };
+  }
+
   const reviewer =
     family === "gemini" ? (claudeAvailable ? "claude" : "codex") : family === "claude" ? "codex" : "claude";
 
@@ -234,24 +273,34 @@ export function selectReviewerSeat({ host, claudeAvailable, codexAvailable }) {
     return {
       ok: false,
       reviewer: null,
+      door: null,
+      model: null,
       reason:
-        `reviewer would be the same family as host "${host}" — no independent seat available ` +
-        `(claudeAvailable=${!!claudeAvailable}, codexAvailable=${!!codexAvailable})`,
+        `reviewer would be the same family as host "${host}" - no independent seat available ` +
+        `(agyAvailable=${!!agyAvailable}, claudeAvailable=${!!claudeAvailable}, codexAvailable=${!!codexAvailable})`,
     };
   }
   if (reviewer === "claude" && !claudeAvailable) {
-    return { ok: false, reviewer: null, reason: `reviewer seat "claude" is unavailable` };
+    return {
+      ok: false,
+      reviewer: null,
+      door: null,
+      model: null,
+      reason: `reviewer seat "claude" is unavailable (agyAvailable=${!!agyAvailable})`,
+    };
   }
   if (reviewer === "codex" && !codexAvailable) {
     return {
       ok: false,
       reviewer: null,
+      door: null,
+      model: null,
       reason:
         `reviewer seat "codex" is unavailable ` +
-        `(claudeAvailable=${!!claudeAvailable}, codexAvailable=${!!codexAvailable})`,
+        `(agyAvailable=${!!agyAvailable}, claudeAvailable=${!!claudeAvailable}, codexAvailable=${!!codexAvailable})`,
     };
   }
-  return { ok: true, reviewer, reason: null };
+  return { ok: true, reviewer, door: reviewer, model: null, reason: null };
 }
 
 const APPLY_VERDICTS = new Set(["ACCEPT", "PARTIAL"]);
@@ -393,9 +442,39 @@ function probeCliAvailable(name) {
   return { available: true, resolved, version: (result.stdout || "").split(/\r?\n/)[0].trim() };
 }
 
-/** Exact argv per reviewer door — the same read-only headless shape `plancheck-dispatch.mjs` uses
- * for its claude / codex doors (minus the model and effort pins). */
-function argvForDoor(door) {
+const AGY_DENY_RULES = Object.freeze(["command(*)", "write_file(*)", "mcp(*)"]);
+
+export function agySeatSettings(dirs) {
+  const trustedWorkspaces = [...new Set((Array.isArray(dirs) ? dirs : [dirs]).filter(Boolean))];
+  return JSON.stringify({
+    trustedWorkspaces,
+    agentMode: "",
+    permissions: { deny: [...AGY_DENY_RULES] },
+  });
+}
+
+/** Exact argv per reviewer door. */
+export function argvForDoor(door, model = null, opts = {}) {
+  if (door === "agy") {
+    if (!model || typeof model !== "string") {
+      throw new Error("argvForDoor: agy door requires an explicit cross-family model");
+    }
+    const promptArg = opts.assignmentPath
+      ? `Execute the blind xreview assignment in the file ${opts.assignmentPath} exactly as written. Read that file first, plus any repository files it references. Output only the sections it specifies in your reply text (not in a file or an artifact).`
+      : opts.promptText || "Execute the blind xreview assignment.";
+    const dirs = [opts.cwd || process.cwd(), opts.outDir].filter(Boolean);
+    return [
+      "-p",
+      promptArg,
+      "--model",
+      model,
+      "--output-format",
+      "text",
+      "--disable-slash-commands",
+      "--settings",
+      agySeatSettings(dirs),
+    ];
+  }
   if (door === "claude") {
     return [
       "-p",
@@ -457,15 +536,18 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
   mkdirSync(outDir, { recursive: true });
   const receiptBase = buildReceiptBase({ host, cwd, briefPath });
 
+  const agyProbe = probeCliAvailable("agy");
   const claudeProbe = probeCliAvailable("claude");
   const codexProbe = probeCliAvailable("codex");
   console.log(
-    `CROSS_REVIEW_PREFLIGHT claude=${claudeProbe.available ? "ok" : `fail: ${scrubSecrets(claudeProbe.reason)}`} ` +
+    `CROSS_REVIEW_PREFLIGHT agy=${agyProbe.available ? "ok" : `fail: ${scrubSecrets(agyProbe.reason)}`} ` +
+      `claude=${claudeProbe.available ? "ok" : `fail: ${scrubSecrets(claudeProbe.reason)}`} ` +
       `codex=${codexProbe.available ? "ok" : `fail: ${scrubSecrets(codexProbe.reason)}`}`,
   );
 
   const seat = selectReviewerSeat({
     host,
+    agyAvailable: agyProbe.available,
     claudeAvailable: claudeProbe.available,
     codexAvailable: codexProbe.available,
   });
@@ -474,7 +556,10 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
       ...receiptBase,
       ok: false,
       reviewer: null,
+      door: null,
+      model: null,
       reason: seat.reason,
+      agy_available: agyProbe.available,
       claude_available: claudeProbe.available,
       codex_available: codexProbe.available,
     };
@@ -482,7 +567,8 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
     return receipt;
   }
 
-  const reviewerProbe = seat.reviewer === "claude" ? claudeProbe : codexProbe;
+  const reviewerProbe =
+    seat.door === "agy" ? agyProbe : seat.door === "claude" ? claudeProbe : codexProbe;
   let skillText;
   let briefText;
   try {
@@ -492,6 +578,8 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
       ...receiptBase,
       ok: false,
       reviewer: seat.reviewer,
+      door: seat.door,
+      model: seat.model,
       reason: `could not read xreview SKILL.md: ${err.message}`,
     };
     writeFileSync(join(outDir, "cross-review-dispatch.json"), JSON.stringify(receipt, null, 2));
@@ -504,6 +592,8 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
       ...receiptBase,
       ok: false,
       reviewer: seat.reviewer,
+      door: seat.door,
+      model: seat.model,
       reason: `could not read --brief: ${err.message}`,
     };
     writeFileSync(join(outDir, "cross-review-dispatch.json"), JSON.stringify(receipt, null, 2));
@@ -511,14 +601,25 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
   }
 
   const prompt = buildXreviewPromptText({ skillText, briefText });
-  const argv = [...reviewerProbe.resolved.argsPrefix, ...argvForDoor(seat.reviewer)];
+  let assignmentPath = null;
+  if (seat.door === "agy") {
+    assignmentPath = join(outDir, "xreview-assignment.md");
+    writeFileSync(assignmentPath, prompt);
+  }
+  const argv = [
+    ...reviewerProbe.resolved.argsPrefix,
+    ...argvForDoor(seat.door, seat.model, { assignmentPath, cwd, outDir }),
+  ];
+  const childEnv = { ...process.env };
+  if (seat.door === "agy") delete childEnv.FOREMAN_AGY_SID;
 
   const attempts = [];
   let winningText = null;
   for (let attemptNum = 1; attemptNum <= 2 && winningText == null; attemptNum++) {
     const result = spawnSync(reviewerProbe.resolved.command, argv, {
       cwd,
-      input: prompt,
+      env: childEnv,
+      input: seat.door === "agy" ? undefined : prompt,
       encoding: "utf8",
       windowsHide: true,
       shell: false,
@@ -567,8 +668,11 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
       ...receiptBase,
       ok: false,
       reviewer: seat.reviewer,
+      door: seat.door,
+      model: seat.model,
       reason,
       attempts,
+      agy_available: agyProbe.available,
       claude_available: claudeProbe.available,
       codex_available: codexProbe.available,
     };
@@ -582,8 +686,11 @@ function dispatchReviewer({ host, briefPath, outDir, cwd, timeoutMs }) {
     ...receiptBase,
     ok: true,
     reviewer: seat.reviewer,
+    door: seat.door,
+    model: seat.model,
     log: logName,
     attempts,
+    agy_available: agyProbe.available,
     claude_available: claudeProbe.available,
     codex_available: codexProbe.available,
   };
@@ -606,7 +713,92 @@ function selfTest() {
     }
   }
 
-  // Seat rule — every documented host case.
+  // agy dual-family seat rule (first-class default whenever agy is available, even with standalone CLIs absent).
+  for (const host of ["claude", "claude-opus-5-5-high", "claude-sonnet-5-5-high", "anthropic", "anthropic/claude-sonnet-5-5"]) {
+    check(
+      `agy seat rule: Claude host ${JSON.stringify(host)} -> gemini via agy (gemini-4-neon-xhigh)`,
+      (() => {
+        const r = selectReviewerSeat({ host, agyAvailable: true, claudeAvailable: false, codexAvailable: false });
+        const argv = r.ok ? argvForDoor(r.door, r.model) : [];
+        return (
+          r.ok === true &&
+          r.reviewer === "gemini" &&
+          r.door === "agy" &&
+          r.model === "gemini-4-neon-xhigh" &&
+          argv[0] === "-p" &&
+          argv.includes("--model") &&
+          argv[argv.indexOf("--model") + 1] === "gemini-4-neon-xhigh" &&
+          argv.includes("--disable-slash-commands") &&
+          argv.includes("--settings")
+        );
+      })(),
+    );
+  }
+  for (const host of ["gemini", "gemini-4-neon-xhigh", "gemini-4-hydrogen-high", "google", "google/gemini-4-carbon-high"]) {
+    check(
+      `agy seat rule: Gemini host ${JSON.stringify(host)} -> claude via agy (claude-opus-5-5-high)`,
+      (() => {
+        const r = selectReviewerSeat({ host, agyAvailable: true, claudeAvailable: false, codexAvailable: false });
+        const argv = r.ok ? argvForDoor(r.door, r.model, { assignmentPath: "/tmp/a.md", cwd: "/repo", outDir: "/tmp" }) : [];
+        return (
+          r.ok === true &&
+          r.reviewer === "claude" &&
+          r.door === "agy" &&
+          r.model === "claude-opus-5-5-high" &&
+          argv[0] === "-p" &&
+          argv[1].includes("/tmp/a.md") &&
+          argv[argv.indexOf("--model") + 1] === "claude-opus-5-5-high" &&
+          argv.includes("--settings")
+        );
+      })(),
+    );
+  }
+  for (const host of ["codex", "gpt-6-astra", "openai", "o3-mini"]) {
+    check(
+      `agy seat rule: Codex/OpenAI host ${JSON.stringify(host)} -> claude via agy (claude-opus-5-5-high)`,
+      (() => {
+        const r = selectReviewerSeat({ host, agyAvailable: true, claudeAvailable: false, codexAvailable: false });
+        const argv = r.ok ? argvForDoor(r.door, r.model, { assignmentPath: "/tmp/a.md", cwd: "/repo", outDir: "/tmp" }) : [];
+        return (
+          r.ok === true &&
+          r.reviewer === "claude" &&
+          r.door === "agy" &&
+          r.model === "claude-opus-5-5-high" &&
+          argv[0] === "-p" &&
+          argv[argv.indexOf("--model") + 1] === "claude-opus-5-5-high"
+        );
+      })(),
+    );
+  }
+  check(
+    "agy seat rule: agy takes priority over standalone claude/codex when available",
+    (() => {
+      const r = selectReviewerSeat({ host: "claude-sonnet-5-5-high", agyAvailable: true, claudeAvailable: true, codexAvailable: true });
+      return r.ok === true && r.door === "agy" && r.reviewer === "gemini" && r.model === "gemini-4-neon-xhigh";
+    })(),
+  );
+  for (const host of ["agy", "pi", "grok", "", null, undefined]) {
+    check(
+      `agy seat rule: unknown host ${JSON.stringify(host)} with agy available -> refused (exit 2)`,
+      (() => {
+        const r = selectReviewerSeat({ host, agyAvailable: true, claudeAvailable: true, codexAvailable: true });
+        return r.ok === false && r.reviewer === null && r.door === null;
+      })(),
+    );
+  }
+  check(
+    "agy seat rule: argvForDoor('agy') without explicit model throws",
+    (() => {
+      try {
+        argvForDoor("agy");
+        return false;
+      } catch {
+        return true;
+      }
+    })(),
+  );
+
+  // Legacy standalone seat rule (when agy is unavailable) - every documented host case.
   check(
     "seat rule: host claude, both available -> codex",
     selectReviewerSeat({ host: "claude", claudeAvailable: true, codexAvailable: true }).reviewer === "codex",

@@ -252,13 +252,16 @@ t("an agy seat never carries FOREMAN_AGY_SID; other seats keep the environment a
 t("the agy roster rows resolve, validate, and keep the OpenRouter Gemini fallback", () => {
   const roster = JSON.parse(fs.readFileSync(new URL("./plancheck-roster.json", import.meta.url), "utf8"));
   assert.equal(validateRoster(roster), null);
-  const ids = ["gemini-hydrogen-agy", "gemini-neon-agy", "gemini-argon-agy"];
+  const ids = ["gemini-hydrogen-agy", "gemini-neon-agy", "gemini-argon-agy", "gemini-carbon-agy", "claude-opus-agy", "claude-sonnet-agy"];
   const r = resolveSeats({ seats: ids.map((id) => ({ id, door: "agy CLI" })) }, roster);
   assert.ok(r.ok, r.reason);
   assert.deepEqual(r.seats.map((s) => [s.doorSlug, s.model, s.vendor, s.log]), [
     ["agy", "gemini-4-hydrogen", "Google", "read-agy-gemini-4-hydrogen.log"],
     ["agy", "gemini-4-neon", "Google", "read-agy-gemini-4-neon.log"],
     ["agy", "gemini-4-argon", "Google", "read-agy-gemini-4-argon.log"],
+    ["agy", "gemini-4-carbon", "Google", "read-agy-gemini-4-carbon.log"],
+    ["agy", "claude-opus-5-5", "Anthropic", "read-agy-claude-opus-5-5.log"],
+    ["agy", "claude-sonnet-5-5", "Anthropic", "read-agy-claude-sonnet-5-5.log"],
   ]);
   for (const id of ids) assert.equal(roster.models.find((m) => m.id === id).cost, "subscription");
   assert.equal(roster.models.find((m) => m.id === "gemini-hydrogen").door, "OpenRouter");
@@ -269,8 +272,9 @@ t("an OpenRouter Gemini row finds its agy twin, so the subscription runs it befo
   const row = (id) => roster.models.find((m) => m.id === id);
   assert.equal(agyTwinFor(row("gemini-hydrogen"), roster).id, "gemini-hydrogen-agy");
   assert.equal(agyTwinFor(row("gemini"), roster).id, "gemini-argon-agy");
-  assert.equal(agyTwinFor(row("gemini-carbon"), roster), null);
+  assert.equal(agyTwinFor(row("gemini-carbon"), roster).id, "gemini-carbon-agy");
   assert.equal(agyTwinFor(row("gemini-hydrogen-agy"), roster), null);
+  assert.equal(agyTwinFor(row("claude-opus-agy"), roster), null);
   assert.equal(agyTwinFor(row("sol"), roster), null);
   assert.equal(agyTwinFor(undefined, roster), null);
 });

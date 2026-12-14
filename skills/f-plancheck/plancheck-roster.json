@@ -11,6 +11,7 @@
   "hosts": {
     "claude": { "vendor": "Anthropic", "label": "Claude Code" },
     "codex": { "vendor": "OpenAI", "label": "Codex" },
+    "gemini": { "vendor": "Google", "label": "Gemini (agy)" },
     "grok": { "vendor": "xAI", "label": "Grok Build" }
   },
   "families": {
@@ -59,7 +60,31 @@
       "pickableAs": ["panel"],
       "cost": "subscription",
       "blurb": "Anthropic's flagship. Reached headless via the claude CLI on the operator's Claude subscription. Never an OpenRouter row (roster rule since 2026-09-02).",
-      "note": "claude -p --model claude-opus-5-5 --effort high --permission-mode plan …   |   $0 (Claude subscription). Greyed when Claude hosts or is the Player."
+      "note": "claude -p --model claude-opus-5-5 --effort high --permission-mode plan ... | $0 (Claude subscription). Greyed when Claude hosts or is the Player."
+    },
+    {
+      "id": "claude-opus-agy",
+      "name": "Claude Opus 5.5 (agy)",
+      "vendor": "Anthropic",
+      "door": "agy CLI",
+      "cliModel": "claude-opus-5-5",
+      "effort": "high",
+      "pickableAs": ["panel"],
+      "cost": "subscription",
+      "blurb": "Anthropic Claude Opus 5.5 through Antigravity's CLI (agy) on the owner's Antigravity subscription at $0 extra spend.",
+      "note": "agy -p ... --model claude-opus-5-5 --effort high ... | $0 (Antigravity subscription). agy runs it as claude-opus-5-5-high; agy models lists it. Shares vendor Anthropic with claude and claude-sonnet-agy."
+    },
+    {
+      "id": "claude-sonnet-agy",
+      "name": "Claude Sonnet 5.5 (agy)",
+      "vendor": "Anthropic",
+      "door": "agy CLI",
+      "cliModel": "claude-sonnet-5-5",
+      "effort": "high",
+      "pickableAs": ["panel"],
+      "cost": "subscription",
+      "blurb": "Anthropic Claude Sonnet 5.5 through Antigravity's CLI (agy) on the owner's Antigravity subscription at $0 extra spend.",
+      "note": "agy -p ... --model claude-sonnet-5-5 --effort high ... | $0 (Antigravity subscription). agy runs it as claude-sonnet-5-5-high; agy models lists it. Shares vendor Anthropic with claude and claude-opus-agy."
     },
     {
       "id": "grok",
@@ -232,7 +257,43 @@
       "pickableAs": ["panel"],
       "cost": "subscription",
       "blurb": "Gemini 4 Argon through Antigravity's CLI (agy) on the owner's Antigravity subscription: no per-call charge. Added 2026-11-20; no plan check run on it yet.",
-      "note": "agy -p … --model gemini-4-argon --effort high … (same argv as gemini-hydrogen-agy)   |   $0 (Antigravity subscription). agy runs it as gemini-4-argon-high. Shares vendor Google with the other Gemini rows: the picker seats one of them."
+      "note": "agy -p ... --model gemini-4-argon --effort high ... (same argv as gemini-hydrogen-agy) | $0 (Antigravity subscription). agy runs it as gemini-4-argon-high. Shares vendor Google with the other Gemini rows: the picker seats one of them."
+    },
+    {
+      "id": "gemini-neon-xhigh-agy",
+      "name": "Gemini 4 Neon XHigh (agy)",
+      "vendor": "Google",
+      "door": "agy CLI",
+      "cliModel": "gemini-4-neon-xhigh",
+      "effort": "high",
+      "pickableAs": ["panel"],
+      "cost": "subscription",
+      "blurb": "Google Gemini 4 Neon (XHigh) through Antigravity's CLI (agy) on the owner's Antigravity subscription at $0 extra spend.",
+      "note": "agy -p ... --model gemini-4-neon-xhigh ... (effort-suffixed id, no separate --effort flag) | $0 (Antigravity subscription). Shares vendor Google with the other Gemini rows."
+    },
+    {
+      "id": "gemini-hydrogen-xhigh-agy",
+      "name": "Gemini 4 Hydrogen XHigh (agy)",
+      "vendor": "Google",
+      "door": "agy CLI",
+      "cliModel": "gemini-4-hydrogen-xhigh",
+      "effort": "high",
+      "pickableAs": ["panel"],
+      "cost": "subscription",
+      "blurb": "Google Gemini 4 Hydrogen (XHigh) through Antigravity's CLI (agy) on the owner's Antigravity subscription at $0 extra spend.",
+      "note": "agy -p ... --model gemini-4-hydrogen-xhigh ... (effort-suffixed id, no separate --effort flag) | $0 (Antigravity subscription). Shares vendor Google with the other Gemini rows."
+    },
+    {
+      "id": "gemini-carbon-agy",
+      "name": "Gemini 4 Carbon (agy)",
+      "vendor": "Google",
+      "door": "agy CLI",
+      "cliModel": "gemini-4-carbon",
+      "effort": "high",
+      "pickableAs": ["panel"],
+      "cost": "subscription",
+      "blurb": "Google Gemini 4 Carbon through Antigravity's CLI (agy) on the owner's Antigravity subscription at $0 extra spend.",
+      "note": "agy -p ... --model gemini-4-carbon --effort high ... | $0 (Antigravity subscription). agy runs it as gemini-4-carbon-high; agy models lists it. Shares vendor Google with the other Gemini rows."
     },
     {
       "id": "glm",

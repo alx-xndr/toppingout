@@ -506,14 +506,30 @@ export function resolveSeats(seatsFile, roster) {
 
 /**
  * Pure. The agy row that serves the same model as an OpenRouter row (google/gemini-4-hydrogen and
- * agy's gemini-4-hydrogen), or null. The plan check runs that seat through agy, on the owner's
- * subscription at $0, when agy's preflight passes, so a pick of the metered row never spends
- * OpenRouter credit the subscription covers.
+ * agy's gemini-4-hydrogen) or a standalone claude CLI row (claude-opus-5-5 and claude-opus-agy),
+ * or null. The plan check runs that seat through agy, on the owner's subscription at $0, when
+ * agy's preflight passes, so a pick of the metered or standalone row runs on agy first.
  */
 export function agyTwinFor(row, roster) {
-  if (!row || row.door !== "OpenRouter" || typeof row.slug !== "string") return null;
-  const model = row.slug.split("/").pop();
-  return (roster.models || []).find((m) => m.door === "agy CLI" && m.cliModel === model) || null;
+  if (!row) return null;
+  if (row.door === "OpenRouter" && typeof row.slug === "string") {
+    const model = row.slug.split("/").pop();
+    return (roster.models || []).find((m) => m.door === "agy CLI" && m.cliModel === model) || null;
+  }
+  if (row.door === "claude CLI" && typeof row.cliModel === "string") {
+    return (roster.models || []).find((m) => m.door === "agy CLI" && m.cliModel === row.cliModel) || null;
+  }
+  return null;
+}
+
+/**
+ * Pure. Default to --no-openrouter-fallback whenever OPENROUTER_API_KEY is unset or blank,
+ * so /f-plancheck and /f-audit stay 100% on $0 subscription seats without OpenRouter.
+ */
+export function shouldSkipOpenRouterFallback(argv = process.argv, env = process.env) {
+  if (Array.isArray(argv) && argv.includes("--no-openrouter-fallback")) return true;
+  const key = env && typeof env.OPENROUTER_API_KEY === "string" ? env.OPENROUTER_API_KEY.trim() : "";
+  return key.length === 0;
 }
 
 /**
@@ -640,19 +656,22 @@ export function buildArgvForSeat(seat, ctx) {
         ...GROK_READ_ONLY_ALLOW_RULES.flatMap((rule) => ["--allow", rule]),
         "--reasoning-effort", EFFORT, "--no-subagents", "-m", seat.model,
       ];
-    case "agy":
+    case "agy": {
       // Default mode with every write and command denied (AGY_DENY_RULES);
       // stream-json so a seat killed at its timeout still leaves its trace.
-      // The model id is bare (gemini-4-hydrogen) and --effort picks the
-      // suffixed one (gemini-4-hydrogen-high): a suffixed id with --effort
-      // is refused as a conflict (probed 2026-11-20).
+      // When the model id is bare (gemini-4-hydrogen, claude-opus-5-5), --effort
+      // picks the suffixed variant; when the model id is already effort-suffixed
+      // (gemini-4-neon-xhigh), omit --effort because agy refuses a suffixed id
+      // combined with --effort as a conflict.
+      const effortArgs = /-(?:none|low|medium|high|xhigh|max)$/.test(seat.model) ? [] : ["--effort", EFFORT];
       return [
         "-p", ctx.promptLine
           ? ctx.promptLine.split("{assignment}").join(assignmentPathArg)
           : `Execute the cold-seat f-plancheck assignment in the file ${assignmentPathArg} exactly as written. Read that file first. Output findings only, in the shape it specifies, in your reply text (not in a file or an artifact).`,
-        "--model", seat.model, "--effort", EFFORT, "--output-format", "stream-json",
+        "--model", seat.model, ...effortArgs, "--output-format", "stream-json",
         "--disable-slash-commands", "--settings", agySeatSettings(ctx.cwd),
       ];
+    }
     case "openrouter":
       return [
         // --mode json streams events as they happen (text mode prints only at
@@ -1545,13 +1564,14 @@ async function main() {
       if (!tw.ok) continue;
       const pf = await runPreflight(tw.seats[0], { env, cwd });
       if (pf.ok) {
-        console.log(`PLANCHECK_SEAT_SWAP ${seats[i].id} -> ${twin.id} (the same model on the agy subscription, $0, not OpenRouter credit)`);
+        console.log(`PLANCHECK_SEAT_SWAP ${seats[i].id} -> ${twin.id} (the same model on the agy subscription, $0)`);
         seats[i] = { ...tw.seats[0], swappedFrom: seats[i].id };
-      } else if (hasFlag("no-openrouter-fallback")) {
-        console.log(`PLANCHECK_SEAT_SWAP none: ${seats[i].id} is omitted, not run on OpenRouter credit (agy: ${scrubSecrets(pf.reason)})`);
-        seats[i].forceOmit = `agy preflight failed (${pf.reason}) and --no-openrouter-fallback keeps it off OpenRouter`;
+      } else if (seats[i].doorSlug === "openrouter" && shouldSkipOpenRouterFallback(process.argv, env)) {
+        const why = hasFlag("no-openrouter-fallback") ? "--no-openrouter-fallback" : "OPENROUTER_API_KEY is unset (defaulting to --no-openrouter-fallback)";
+        console.log(`PLANCHECK_SEAT_SWAP none: ${seats[i].id} is omitted, not run on OpenRouter credit (agy: ${scrubSecrets(pf.reason)}; ${why})`);
+        seats[i].forceOmit = `agy preflight failed (${pf.reason}) and ${why} keeps it off OpenRouter`;
       } else {
-        console.log(`PLANCHECK_SEAT_SWAP none: ${seats[i].id} stays on OpenRouter (agy: ${scrubSecrets(pf.reason)})`);
+        console.log(`PLANCHECK_SEAT_SWAP none: ${seats[i].id} stays on ${seats[i].door} (agy: ${scrubSecrets(pf.reason)})`);
       }
     }
   }

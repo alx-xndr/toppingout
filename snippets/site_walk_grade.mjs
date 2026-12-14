@@ -111,18 +111,33 @@ export function blockingWrongFromLines(text) {
 
 function run(grader, text, timeoutS, cwd) {
   const stub = process.env.SITE_WALK_GRADER_CMD; // tests: a stand-in grader script
-  let command, args;
+  let command, args, input = text, env = process.env;
   if (stub) { command = process.execPath; args = [stub, grader]; }
   else {
-    const r = resolveCli(grader);
-    if (!r.command) return { error: new Error(r.reason) };
-    command = r.command;
-    args = [...r.prefix, ...(grader === "codex"
-      ? ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-c", "model_reasoning_effort=medium", "-"]
-      : ["-p", "--permission-mode", "plan", "--tools", "Read,Grep,Glob", "--disallowedTools", "Edit,Write,NotebookEdit,Bash",
-         "--add-dir", cwd, "--no-session-persistence", "--output-format", "text"])];
+    const agy = resolveCli("agy");
+    if (agy.command) {
+      command = agy.command;
+      const model = grader === "claude" ? "claude-opus-5-5-high" : "gemini-4-neon-xhigh";
+      const settings = JSON.stringify({
+        trustedWorkspaces: [cwd],
+        agentMode: "",
+        permissions: { deny: ["command(*)", "write_file(*)", "mcp(*)"] },
+      });
+      args = [...agy.prefix, "-p", text, "--model", model, "--output-format", "text", "--disable-slash-commands", "--settings", settings];
+      input = undefined;
+      env = { ...process.env };
+      delete env.FOREMAN_AGY_SID;
+    } else {
+      const r = resolveCli(grader);
+      if (!r.command) return { error: new Error(r.reason) };
+      command = r.command;
+      args = [...r.prefix, ...(grader === "codex"
+        ? ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "-c", "model_reasoning_effort=medium", "-"]
+        : ["-p", "--permission-mode", "plan", "--tools", "Read,Grep,Glob", "--disallowedTools", "Edit,Write,NotebookEdit,Bash",
+           "--add-dir", cwd, "--no-session-persistence", "--output-format", "text"])];
+    }
   }
-  return spawnSync(command, args, { cwd, input: text, encoding: "utf8", timeout: timeoutS * 1000, maxBuffer: 1 << 26, windowsHide: true, shell: false });
+  return spawnSync(command, args, { cwd, env, input, encoding: "utf8", timeout: timeoutS * 1000, maxBuffer: 1 << 26, windowsHide: true, shell: false });
 }
 
 // the folder that holds all three files (so a read-only grader can reach them): their deepest common ancestor

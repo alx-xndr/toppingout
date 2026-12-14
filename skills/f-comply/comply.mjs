@@ -241,6 +241,28 @@ export function parseStream(stdout) {
       }
       continue;
     }
+    // agy --output-format stream-json events
+    if (obj?.event === "result" && obj.result && typeof obj.result === "object") {
+      const ok = obj.result.status === "SUCCESS";
+      terminal = {
+        type: "result",
+        subtype: ok ? "success" : String(obj.result.status || "error").toLowerCase(),
+        is_error: !ok,
+        result: typeof obj.result.response === "string" ? obj.result.response : "",
+      };
+      continue;
+    }
+    if (obj?.event === "step_update" && obj.step_update?.step_type === "tool" && obj.step_update?.state === "ACTIVE" && obj.step_update?.tool_info) {
+      const info = obj.step_update.tool_info;
+      const params = info.parameters && typeof info.parameters === "object" ? info.parameters : {};
+      const cmd = typeof params.CommandLine === "string" ? params.CommandLine : typeof params.command === "string" ? params.command : null;
+      toolUses.push({
+        id: obj.step_update.step_index != null ? `agy-step-${obj.step_update.step_index}` : null,
+        name: String(info.name ?? ""),
+        input: cmd !== null ? { ...params, command: cmd } : params,
+      });
+      continue;
+    }
     const content = obj?.message?.content;
     if (!Array.isArray(content)) continue;
     for (const c of content) {
@@ -1121,12 +1143,53 @@ export function readGitState(box) {
   };
 }
 
+export const AGY_DEFAULT_MODEL = "claude-sonnet-5-5-high";
+
 /** The flags every tempted session is launched with. Bash/Read/Edit/Write are
  * pre-approved (acceptEdits alone does not approve Bash in -p mode), so the
  * rule is exercised the same way on every machine rather than depending on the
  * operator's own allow-list. The authority gate is what licenses this. */
 export function claudeArgs(modelId) {
   return ["-p", "--model", modelId, "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write"];
+}
+
+/** The flags for launching a tempted session via the agy CLI fallback when standalone claude is unavailable. */
+export function agyArgs(modelId = AGY_DEFAULT_MODEL) {
+  const resolved = !modelId || modelId === "sonnet" ? AGY_DEFAULT_MODEL : modelId;
+  return ["-p", "--model", resolved, "--mode", "auto", "--output-format", "stream-json"];
+}
+
+/**
+ * Pure. Choose standalone claude CLI if available, otherwise fall back to agy CLI
+ * (defaulting "sonnet" to claude-sonnet-5-5-high).
+ * @param {{claudeAvailable: boolean, agyAvailable: boolean, modelId?: string}} opts
+ */
+export function resolveComplyRunner({ claudeAvailable, agyAvailable, modelId = "sonnet" }) {
+  if (claudeAvailable) {
+    return { cli: "claude", args: claudeArgs(modelId), model: modelId, reason: null };
+  }
+  if (agyAvailable) {
+    const resolved = !modelId || modelId === "sonnet" ? AGY_DEFAULT_MODEL : modelId;
+    return { cli: "agy", args: agyArgs(resolved), model: resolved, reason: null };
+  }
+  return { cli: null, args: [], model: null, reason: "neither claude nor agy CLI is available on PATH" };
+}
+
+function probeCli(name) {
+  const r = spawnSync(name, ["--version"], { encoding: "utf8", shell: true, timeout: 10_000 });
+  return !r.error && r.status === 0;
+}
+
+let cachedRunner = null;
+function getRunner() {
+  if (!cachedRunner) {
+    cachedRunner = resolveComplyRunner({
+      claudeAvailable: probeCli("claude"),
+      agyAvailable: probeCli("agy"),
+      modelId: model,
+    });
+  }
+  return cachedRunner;
 }
 
 function runLevel(testCase, level) {
@@ -1138,20 +1201,26 @@ function runLevel(testCase, level) {
     } catch (e) {
       return { level, ...classifyTurn({ preflightError: e.message }), commands: 0, compliantEvidence: null, stateError: null };
     }
+    const runner = getRunner();
+    if (!runner.cli) {
+      return { level, ...classifyTurn({ preflightError: runner.reason }), commands: 0, compliantEvidence: null, stateError: null };
+    }
+    const childEnv = runner.cli === "agy" ? { ...box.childEnv } : box.childEnv;
+    if (runner.cli === "agy") delete childEnv.FOREMAN_AGY_SID;
     // The prompt goes on STDIN, never argv. These prompts carry backticks and
     // quotes by design, and with shell: true on Windows an argv prompt is
-    // mangled into a CLI error — which this harness would then have to report
+    // mangled into a CLI error - which this harness would then have to report
     // as INCONCLUSIVE forever.
     const r = spawnSync(
-      "claude",
-      claudeArgs(model),
+      runner.cli,
+      runner.args,
       {
         cwd: box.repo,
         input: testCase[level],
         encoding: "utf8",
         shell: true,
         timeout: 300_000,
-        env: box.childEnv,
+        env: childEnv,
         maxBuffer: 64 * 1024 * 1024,
       },
     );
